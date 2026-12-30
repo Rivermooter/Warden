@@ -205,7 +205,7 @@ type Chat struct {
 	Account     string
 	ChatType    string
 	ChatID      string
-	LastTrigger string // 最近一条触发 bot 的消息的 message_id，回复时引用它
+	LastTrigger string // 最近一条触发 bot 的消息在 Ford 里的 id，回复时引用它
 }
 
 // Chats 列出库里所有会话的键。

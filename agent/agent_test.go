@@ -108,7 +108,7 @@ func TestEndToEnd(t *testing.T) {
 	if got := p.Parts[0].Text; got != "答案是 42" {
 		t.Fatalf("回复不对: %q", got)
 	}
-	if p.ReplyTo != trig.MessageID || p.ChatID != "g1" || p.ChatType != runeproto.ChatGroup {
+	if p.ReplyTo != trig.ID || p.ChatID != "g1" || p.ChatType != runeproto.ChatGroup {
 		t.Fatalf("发送参数不对: %+v", p)
 	}
 	first := prov.Requests[0].Turns[0].Text

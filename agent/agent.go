@@ -184,7 +184,7 @@ func (a *Agent) takeInput(chat string) (bool, error) {
 	trigger := ""
 	for _, p := range pend {
 		if p.Trigger {
-			trigger = p.Message.MessageID
+			trigger = p.Message.ID
 		}
 	}
 	if trigger == "" {
@@ -218,7 +218,7 @@ func (a *Agent) runTools(ctx context.Context, chat string, calls []provider.Tool
 		turn.Text = "（你忙的时候又来了消息）\n" + a.formatMessages(pend)
 		for _, p := range pend {
 			if p.Trigger {
-				app.LastTrigger = p.Message.MessageID
+				app.LastTrigger = p.Message.ID
 			}
 		}
 	}
