@@ -21,7 +21,8 @@ sandbox:
   container: hold-researcher
   image: ghcr.io/rivermooter/hold:latest   # 或者本地 docker build 出来的 hold
   workdir: /workspace
-  run_args: [--memory, 2g, --cpus, "2"]
+  run_args: [--memory, 2g, --cpus, "2", --shm-size, 1g]
+  # notes: /etc/hold/AGENTS.md     # 沙箱里的环境说明，启动时读进系统提示词（docker、instabox 默认读这个，填 none 关掉）
   timeout: 120
 # sandbox:
 #   kind: instabox                  # 用 Instabox 的机器当沙箱

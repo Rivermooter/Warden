@@ -9,7 +9,7 @@ Rivermooter 的 agent 底座，用 Go 写。一个 Warden 实例就是一个 bot
 - 收消息先落盘再 ack。私聊都回，群里只回 @ 它的（`-trigger all` 改成每条都回）；没 @ 它的群消息留作上下文，下次被 @ 时一起交给模型。
 - 代理循环：每个会话一个 goroutine，每一步都从 SQLite 里的对话记录推出下一步，所以进程随时崩掉都能接着走。
 - 工具：内嵌 `run_code`（bash、python、node）、`read_file`、`write_file`，都经过 `sandbox.Sandbox` 接口。还能接 MCP 服务（stdio 和 Streamable HTTP）、加载 SKILL.md 技能、打开可选的长期记忆，见 [docs/tools.md](docs/tools.md)。工具开跑前先记一笔，崩溃后能重跑的（读写文件、只读的 MCP 工具）重跑，不能重跑的（跑命令）告诉模型“结果未知”。
-- 沙箱：本机目录（开发用）、Docker 容器、Instabox 机器（通过它的 MCP）。
+- 沙箱：本机目录（开发用）、Docker 容器、Instabox 机器（通过它的 MCP）。沙箱里有 `/etc/hold/AGENTS.md` 的话（Hold 装机脚本会写），启动时读进系统提示词，模型就知道里面装了什么。
 - 发件箱：回复和对话记录在同一个事务里写进库，Ford 确认了才算发出；没确认的按原 echo 重发，Ford 按 echo 去重。
 - 模型：四种协议都接了，Anthropic Messages（Claude 用官方 Go SDK）、OpenAI Chat Completions、OpenAI Responses、Gemini。DeepSeek、通义千问、OpenRouter、Ollama、vLLM 等走兼容接口，有现成预设。默认流式，工具调用和思考内容按各家规则处理，见 [docs/models.md](docs/models.md)。另有一个不调模型的 `echo`，没有密钥时用来跑通整条链路。
 

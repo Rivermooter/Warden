@@ -94,6 +94,10 @@ func run(ctx context.Context, log *slog.Logger, cfg *config.Bot, token string) e
 		log.Info("接上 MCP 服务", "name", name, "tools", len(ts))
 	}
 	var extra []string
+	if notes := sandbox.ReadNotes(ctx, sb, notesPath(cfg), 8000); notes != "" {
+		extra = append(extra, "## 沙箱环境说明\n"+notes+"\n")
+		log.Info("读到沙箱环境说明", "path", notesPath(cfg), "bytes", len(notes))
+	}
 	if len(cfg.Skills.Dirs) > 0 {
 		var dirs []string
 		for _, d := range cfg.Skills.Dirs {
@@ -171,4 +175,18 @@ func buildSandbox(ctx context.Context, cfg *config.Bot, servers map[string]*mcpc
 			Workdir: sc.Workdir, DefaultTimeout: timeout}, nil
 	}
 	return nil, fmt.Errorf("不认识的沙箱 %q，可选 local、docker、mcp", sc.Kind)
+}
+
+// notesPath 是要读的环境说明文件；空表示不读。
+func notesPath(cfg *config.Bot) string {
+	switch p := cfg.Sandbox.Notes; {
+	case p == "none":
+		return ""
+	case p != "":
+		return p
+	case cfg.Sandbox.Kind == "local":
+		return ""
+	default:
+		return sandbox.DefaultNotesPath
+	}
 }

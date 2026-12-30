@@ -45,6 +45,9 @@ type Sandbox struct {
 	Kind    string `yaml:"kind"`
 	Workdir string `yaml:"workdir"` // local：本机目录；docker、mcp：容器或机器里的工作目录
 	Timeout int    `yaml:"timeout"` // 命令默认超时（秒）
+	// Notes 是沙箱里的环境说明文件，启动时读进系统提示词。docker、mcp 默认读
+	// /etc/hold/AGENTS.md（Hold 装机脚本写的），local 默认不读；填 none 关掉。
+	Notes string `yaml:"notes"`
 	// docker
 	Container string   `yaml:"container"` // 容器名
 	Image     string   `yaml:"image"`     // 容器不存在时用这个镜像建
