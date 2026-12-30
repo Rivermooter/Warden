@@ -1,0 +1,6 @@
+/warden
+/fakeford
+*.db
+*.db-shm
+*.db-wal
+/workdir/

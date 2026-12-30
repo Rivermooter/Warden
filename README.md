@@ -1,0 +1,71 @@
+# Rivermooter-Warden
+
+Rivermooter 的 agent 底座，用 Go 写。一个 Warden 实例就是一个 bot：从 [Ford](https://github.com/Rivermooter/Rivermooter) 收 [Rune](https://github.com/Rivermooter/Rune) 消息，调模型和工具，把回复交回 Ford。
+
+现在是第一阶段：本地假 Ford 加 Warden 的最小闭环。
+
+## 能做什么
+
+- 连 Ford：WebSocket 上按 Rune v0.1 收发，带 last_seq 重连补发，30 秒 ping 一次，90 秒收不到东西就重连。
+- 收消息先落盘再 ack。私聊都回，群里只回 @ 它的（`-trigger all` 改成每条都回）；没 @ 它的群消息留作上下文，下次被 @ 时一起交给模型。
+- 代理循环：每个会话一个 goroutine，每一步都从 SQLite 里的对话记录推出下一步，所以进程随时崩掉都能接着走。
+- 工具：内嵌 `run_code`（bash、python、node）、`read_file`、`write_file`，都经过 `sandbox.Sandbox` 接口。工具开跑前先记一笔，崩溃后能重跑的（读写文件）重跑，不能重跑的（跑命令）告诉模型“结果未知”。
+- 发件箱：回复和对话记录在同一个事务里写进库，Ford 确认了才算发出；没确认的按原 echo 重发，Ford 按 echo 去重。
+- 模型：先接 Claude，用官方 Go SDK，默认 `claude-opus-5-6`、思考力度 medium，并打开了服务端拒答回退。另有一个不调模型的 `echo`，没有密钥时用来跑通整条链路。
+
+## 目录
+
+| 目录 | 内容 |
+| --- | --- |
+| `cmd/warden` | bot 本体 |
+| `cmd/fakeford` | 本地假 Ford，在终端里打字就是发消息 |
+| `agent` | 代理循环 |
+| `ford` | 连 Ford 的客户端，含发件箱重发 |
+| `store` | SQLite 落盘：收件、会话、对话记录、工具调用、发件箱 |
+| `provider` | 模型接口；`anthropic` 接 Claude，`echo` 和 `scripted` 用于测试 |
+| `tools` | 内嵌工具 |
+| `sandbox` | 沙箱接口；`Local` 只用于开发，不做隔离 |
+| `fakeford` | 假 Ford 的实现，测试也用它 |
+
+## 跑起来
+
+需要 Go 1.26 以上。
+
+```sh
+# 终端一：假 Ford
+go run ./cmd/fakeford
+
+# 终端二：不调模型，先跑通链路
+go run ./cmd/warden -provider echo
+
+# 或者接 Claude
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+go run ./cmd/warden
+```
+
+在终端一里输入 `@你好`，bot 的回复会打印出来。行首的 `@` 表示 @ 了 bot。
+
+几个说明：
+
+- `claude-opus-5-6` 要求组织开着 30 天数据保留；零数据保留的组织请加 `-model claude-opus-5-5`。
+- 服务端拒答回退是测试版功能：模型因安全分类拒答时，服务端换一个模型重答。不想要就在代码里把 `anthropic.Config.NoFallbacks` 设为 true。
+- `Local` 沙箱只是把路径限制在 `-workdir` 里，命令能做本机用户能做的一切。正式运行要换 Docker 或 Instabox 的实现（第 4 步）。
+
+## 测试
+
+```sh
+go test ./...
+```
+
+端到端测试会起一个假 Ford、连上 Warden，走完“写文件 → 跑代码 → 回话”，并测 Ford 出错重发、断线补发、工具跑到一半崩溃后的重放、工具轮数上限。Claude 那边用本地假服务器测请求格式，不花钱。
+
+## 还没做
+
+- MCP 和 SKILL.md（第 3 步）
+- Docker、Instabox 沙箱（第 4 步）
+- 文件上传下载（`upload_file`、`get_file`）和多媒体回复
+- 对话太长时的压缩
+
+## 许可证
+
+[MIT](LICENSE)
