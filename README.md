@@ -1,6 +1,6 @@
 # Rivermooter-Warden
 
-Rivermooter 的 agent 底座，用 Go 写。一个 Warden 实例就是一个 bot：从 [Ford](https://github.com/Rivermooter/Rivermooter) 收 [Rune](https://github.com/Rivermooter/Rune) 消息，调模型和工具，把回复交回 Ford。
+Rivermooter 的 agent 底座，用 Go 写。一个 Warden 实例就是一个 bot：从 [Ford](https://github.com/Rivermooter/Ford) 收 [Rune](https://github.com/Rivermooter/Rune) 消息，调模型和工具，把回复交回 Ford。
 
 
 ## 能做什么
@@ -55,6 +55,8 @@ go run ./cmd/warden -config examples/bot.yaml
 ```
 
 在终端一里输入 `@你好`，bot 的回复会打印出来。行首的 `@` 表示 @ 了 bot。
+
+接真 Ford 时，把配置里的 `ford.url` 指向 Ford 的 `/v1/ws`，`ford.token_env` 的值和 Ford 配置里这个 bot 的 token 一样。Ford 自带一个假 QQ 客户端，不登录 QQ 也能把 QQ → Ford → Warden → QQ 整条链路跑一遍，见 [Ford 的说明](https://github.com/Rivermooter/Ford/blob/main/docs/onebot.md)。
 
 几个说明：
 
