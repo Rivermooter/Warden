@@ -253,7 +253,7 @@ func (a *Agent) runTool(ctx context.Context, chat string, call provider.ToolCall
 	if err := a.Store.ClaimTool(chat, call); err != nil {
 		return res, err
 	}
-	out, runErr := tool.Run(ctx, call.Input)
+	out, runErr := tool.Run(tools.WithChat(ctx, chat), call.Input)
 	if ctx.Err() != nil {
 		// 是我们自己要停，不记结果：下次启动按“没跑完”处理
 		return res, ctx.Err()

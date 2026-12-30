@@ -41,14 +41,18 @@ type Bot struct {
 
 // Sandbox 是代码在哪儿跑。
 type Sandbox struct {
-	// Kind：local（默认，只用于开发，不隔离）、docker、mcp。
+	// Kind：local（默认，只用于开发，不隔离）、docker、mcp（instabox 是它的别名）。
 	Kind    string `yaml:"kind"`
-	Workdir string `yaml:"workdir"` // local：目录；docker、mcp：容器或机器里的工作目录
+	Workdir string `yaml:"workdir"` // local：本机目录；docker、mcp：容器或机器里的工作目录
+	Timeout int    `yaml:"timeout"` // 命令默认超时（秒）
 	// docker
-	Container string `yaml:"container"` // 已经在跑的容器名
-	// mcp：用某个 MCP 服务的工具当沙箱，比如 Instabox。
+	Container string   `yaml:"container"` // 容器名
+	Image     string   `yaml:"image"`     // 容器不存在时用这个镜像建
+	RunArgs   []string `yaml:"run_args"`  // 建容器时额外的 docker run 参数
+	Binary    string   `yaml:"binary"`    // docker 或 podman
+	// mcp：用某个 MCP 服务的工具当沙箱，比如 Instabox。这个服务的工具不会再交给模型。
 	Server    string            `yaml:"server"`    // mcp.servers 里的名字
-	Tools     map[string]string `yaml:"tools"`     // exec、read_file、write_file 对应的工具名
+	Tools     map[string]string `yaml:"tools"`     // exec、read_file、write_file 改名时填
 	Arguments map[string]any    `yaml:"arguments"` // 每次调用都带上的参数，比如 machine
 }
 

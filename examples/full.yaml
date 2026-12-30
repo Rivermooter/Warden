@@ -1,0 +1,51 @@
+# 用到全部功能的例子：warden -config examples/full.yaml
+name: researcher
+
+ford:
+  url: ws://127.0.0.1:8765/v1/ws
+  token_env: WARDEN_TOKEN
+
+db: researcher.db
+trigger: mention
+system_file: researcher.md     # 相对这个配置文件所在目录
+max_steps: 50
+
+model:
+  provider: openai-responses
+  model: gpt-5
+  effort: medium
+
+# 代码在哪儿跑，三选一
+sandbox:
+  kind: docker
+  container: hold-researcher
+  image: ghcr.io/rivermooter/hold:latest   # 或者本地 docker build 出来的 hold
+  workdir: /workspace
+  run_args: [--memory, 2g, --cpus, "2"]
+  timeout: 120
+# sandbox:
+#   kind: instabox                  # 用 Instabox 的机器当沙箱
+#   server: instabox                # 下面 mcp.servers 里的名字
+#   arguments: {machine: hold-researcher}
+#   workdir: /home/user/work
+# sandbox:
+#   kind: local                     # 只用于开发，不隔离
+#   workdir: ./workdir
+
+mcp:
+  servers:
+    - name: fetch                   # 本地进程，走 stdio
+      command: [uvx, mcp-server-fetch]
+    - name: instabox                # 远程，走 Streamable HTTP
+      url: https://mcp.instabox.example/mcp
+      headers_env: {Authorization: INSTABOX_AUTH}   # 值从环境变量读，比如 "Bearer ..."
+    # - name: github
+    #   url: https://api.githubcopilot.com/mcp/
+    #   headers_env: {Authorization: GITHUB_MCP_AUTH}
+    #   tools: [search_code, get_file_contents]     # 只开放这几个
+
+skills:
+  dirs: [skills]                    # 每个子目录一个技能，里面有 SKILL.md
+
+memory:
+  enabled: true

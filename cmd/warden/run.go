@@ -4,11 +4,17 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
+	"strings"
+	"time"
 
 	"github.com/Rivermooter/Warden/agent"
 	"github.com/Rivermooter/Warden/config"
 	"github.com/Rivermooter/Warden/ford"
+	"github.com/Rivermooter/Warden/mcpclient"
+	"github.com/Rivermooter/Warden/memory"
 	"github.com/Rivermooter/Warden/sandbox"
+	"github.com/Rivermooter/Warden/skills"
 	"github.com/Rivermooter/Warden/store"
 	"github.com/Rivermooter/Warden/tools"
 )
@@ -45,21 +51,77 @@ func run(ctx context.Context, log *slog.Logger, cfg *config.Bot, token string) e
 	}
 	defer st.Close()
 
-	var sb sandbox.Sandbox
-	switch cfg.Sandbox.Kind {
-	case "local":
-		local, err := sandbox.NewLocal(cfg.Path(cfg.Sandbox.Workdir))
+	// MCP 服务
+	servers := map[string]*mcpclient.Server{}
+	for _, sc := range cfg.MCP.Servers {
+		headers := map[string]string{}
+		for h, env := range sc.HeadersEnv {
+			v := os.Getenv(env)
+			if v == "" {
+				return fmt.Errorf("mcp %s: 环境变量 %s 没有设置", sc.Name, env)
+			}
+			headers[h] = v
+		}
+		srv, err := mcpclient.New(mcpclient.Config{Name: sc.Name, Command: sc.Command, Env: sc.Env,
+			URL: sc.URL, Headers: headers, Allow: sc.Tools})
 		if err != nil {
 			return err
 		}
-		sb = local
-	default:
-		return fmt.Errorf("不认识的沙箱 %q", cfg.Sandbox.Kind)
+		if _, dup := servers[sc.Name]; dup {
+			return fmt.Errorf("mcp 服务 %s 重名", sc.Name)
+		}
+		servers[sc.Name] = srv
+		defer srv.Close()
+	}
+
+	sb, err := buildSandbox(ctx, cfg, servers)
+	if err != nil {
+		return err
+	}
+
+	reg := tools.NewRegistry(tools.Builtins(sb)...)
+	for name, srv := range servers {
+		if isSandboxServer(cfg, name) {
+			continue // 当沙箱用的服务（比如 Instabox）不把它的工具交给模型，免得模型去建删机器
+		}
+		ts, err := srv.Tools(ctx)
+		if err != nil {
+			return err
+		}
+		for _, t := range ts {
+			reg.Add(t)
+		}
+		log.Info("接上 MCP 服务", "name", name, "tools", len(ts))
+	}
+	var extra []string
+	if len(cfg.Skills.Dirs) > 0 {
+		var dirs []string
+		for _, d := range cfg.Skills.Dirs {
+			dirs = append(dirs, cfg.Path(d))
+		}
+		ss, err := skills.Load(dirs...)
+		if err != nil {
+			return err
+		}
+		if len(ss) > 0 {
+			reg.Add(skills.NewTool(ss, sb))
+			extra = append(extra, skills.Prompt(ss))
+		}
+		log.Info("加载技能", "count", len(ss))
+	}
+	if cfg.Memory.Enabled {
+		for _, t := range memory.Tools(st) {
+			reg.Add(t)
+		}
+		extra = append(extra, memory.Prompt)
+	}
+	if len(extra) > 0 {
+		sys = strings.TrimRight(sys, "\n") + "\n\n" + strings.Join(extra, "\n")
 	}
 
 	client := &ford.Client{URL: cfg.Ford.URL, Token: token, Store: st, Trigger: trig, Logger: log}
 	ag := &agent.Agent{
-		Store: st, Provider: prov, Tools: tools.NewRegistry(tools.Builtins(sb)...),
+		Store: st, Provider: prov, Tools: reg,
 		System: sys, Outbox: client, Logger: log, MaxSteps: cfg.MaxSteps,
 	}
 	client.OnMessage = ag.Notify
@@ -69,9 +131,44 @@ func run(ctx context.Context, log *slog.Logger, cfg *config.Bot, token string) e
 	errc := make(chan error, 2)
 	go func() { errc <- ag.Run(ctx) }()
 	go func() { errc <- client.Run(ctx) }()
-	log.Info("warden 已启动", "bot", cfg.Name, "provider", prov.Name(), "db", cfg.DB, "sandbox", cfg.Sandbox.Kind)
+	log.Info("warden 已启动", "bot", cfg.Name, "provider", prov.Name(), "db", cfg.DB,
+		"sandbox", cfg.Sandbox.Kind, "tools", len(reg.Specs()))
 	err = <-errc
 	cancel()
 	<-errc
 	return err
+}
+
+func isSandboxServer(cfg *config.Bot, name string) bool {
+	k := cfg.Sandbox.Kind
+	return (k == "mcp" || k == "instabox") && cfg.Sandbox.Server == name
+}
+
+func buildSandbox(ctx context.Context, cfg *config.Bot, servers map[string]*mcpclient.Server) (sandbox.Sandbox, error) {
+	sc := cfg.Sandbox
+	timeout := time.Duration(sc.Timeout) * time.Second
+	switch sc.Kind {
+	case "local":
+		l, err := sandbox.NewLocal(cfg.Path(sc.Workdir))
+		if err != nil {
+			return nil, err
+		}
+		if timeout > 0 {
+			l.DefaultTimeout = timeout
+		}
+		return l, nil
+	case "docker":
+		d := &sandbox.Docker{Container: sc.Container, Image: sc.Image, Workdir: sc.Workdir,
+			RunArgs: sc.RunArgs, Binary: sc.Binary, DefaultTimeout: timeout}
+		return d, d.Ensure(ctx)
+	case "mcp", "instabox":
+		srv, ok := servers[sc.Server]
+		if !ok {
+			return nil, fmt.Errorf("沙箱用的 MCP 服务 %q 不在 mcp.servers 里", sc.Server)
+		}
+		return &sandbox.MCP{Server: srv, Args: sc.Arguments, ExecTool: sc.Tools["exec"],
+			ReadTool: sc.Tools["read_file"], WriteTool: sc.Tools["write_file"],
+			Workdir: sc.Workdir, DefaultTimeout: timeout}, nil
+	}
+	return nil, fmt.Errorf("不认识的沙箱 %q，可选 local、docker、mcp", sc.Kind)
 }

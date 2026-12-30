@@ -72,6 +72,13 @@ CREATE TABLE IF NOT EXISTS outbox (
 	updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS outbox_state ON outbox (state, created_at);
+CREATE TABLE IF NOT EXISTS memories (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	scope      TEXT NOT NULL,
+	text       TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	UNIQUE (scope, text)
+);
 `
 
 // Outbox 的状态。

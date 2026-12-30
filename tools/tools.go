@@ -79,3 +79,22 @@ func truncate(s string, max int) string {
 	}
 	return s[:cut] + fmt.Sprintf("\n…（已截断，还有 %d 字节）", len(s)-cut)
 }
+
+// Truncate 把过长的输出截断，给别的包里的工具用。
+func Truncate(s string, max int) string { return truncate(s, max) }
+
+// Decode 把工具输入解成结构体，给别的包里的工具用。
+func Decode(input json.RawMessage, v any) error { return decode(input, v) }
+
+type chatKey struct{}
+
+// WithChat 把当前会话的键放进 ctx，需要知道“在哪个会话里”的工具（比如记忆）从这里取。
+func WithChat(ctx context.Context, chat string) context.Context {
+	return context.WithValue(ctx, chatKey{}, chat)
+}
+
+// ChatFrom 取出当前会话的键，没有时返回空。
+func ChatFrom(ctx context.Context) string {
+	s, _ := ctx.Value(chatKey{}).(string)
+	return s
+}
