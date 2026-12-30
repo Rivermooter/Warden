@@ -1,0 +1,24 @@
+# 一个 bot 一个配置文件：warden -config examples/bot.yaml
+name: helper
+
+ford:
+  url: ws://127.0.0.1:8765/v1/ws
+  token_env: WARDEN_TOKEN     # 连 Ford 的 token 从这个环境变量读
+
+db: helper.db
+trigger: mention              # mention：私聊和被 @ 时回；all：每条都回
+# system: 直接写提示词
+# system_file: helper.md
+
+model:
+  provider: deepseek          # warden -list-providers 看全部预设
+  model: deepseek-chat
+  # api_key_env: DEEPSEEK_API_KEY   # 预设里已经有，换别的变量名时才填
+  # base_url: https://api.deepseek.com
+  # max_tokens: 8192
+  # effort: medium
+  # stream: true
+
+sandbox:
+  kind: local
+  workdir: ./workdir

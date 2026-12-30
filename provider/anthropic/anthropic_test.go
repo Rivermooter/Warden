@@ -49,7 +49,7 @@ func TestRoundTrip(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p := New(Config{Options: []option.RequestOption{option.WithBaseURL(srv.URL), option.WithAPIKey("test"), option.WithMaxRetries(0)}})
+	p := New(Config{NoStream: true, Options: []option.RequestOption{option.WithBaseURL(srv.URL), option.WithAPIKey("test"), option.WithMaxRetries(0)}})
 	tools := []provider.ToolSpec{{Name: "run_code", Description: "跑代码", InputSchema: map[string]any{
 		"type": "object", "properties": map[string]any{"code": map[string]any{"type": "string"}}, "required": []string{"code"}}}}
 	turns := []provider.Turn{{Role: provider.RoleUser, Text: "跑一下 echo hi"}}
@@ -132,5 +132,77 @@ func TestForeignAssistantTurn(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Errorf("请求里缺 %s: %s", want, s)
 		}
+	}
+}
+
+const streamBody = `event: message_start
+data: {"type":"message_start","message":{"id":"msg_3","type":"message","role":"assistant","model":"claude-opus-5-6","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":12,"output_tokens":1}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-xyz"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"tu_9","name":"read_file","input":{}}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"\"a.txt\"}"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":1}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":9}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+`
+
+// 默认走流式：拼出来的工具调用、思考块签名都要对。
+func TestStreaming(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(b), `"stream":true`) {
+			t.Errorf("请求应带 stream:true: %s", b)
+		}
+		w.Header().Set("content-type", "text/event-stream")
+		io.WriteString(w, streamBody)
+	}))
+	defer srv.Close()
+	p := New(Config{Options: []option.RequestOption{option.WithBaseURL(srv.URL), option.WithAPIKey("test"), option.WithMaxRetries(0)}})
+	resp, err := p.Complete(context.Background(), provider.Request{Turns: []provider.Turn{{Role: provider.RoleUser, Text: "读 a.txt"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Stop != provider.StopToolUse || len(resp.Turn.ToolCalls) != 1 {
+		t.Fatalf("%+v", resp)
+	}
+	if c := resp.Turn.ToolCalls[0]; c.ID != "tu_9" || string(c.Input) != `{"path":"a.txt"}` {
+		t.Fatalf("工具调用拼错了: %+v %s", c, c.Input)
+	}
+	if !strings.Contains(string(resp.Turn.Raw), "sig-xyz") || resp.Usage.OutputTokens != 9 {
+		t.Fatalf("Raw 或用量不对: %s %+v", resp.Turn.Raw, resp.Usage)
+	}
+}
+
+// 兼容接口（比如 DeepSeek）：不发拒答回退，也不发 effort，名字带上地址。
+func TestCompatibleEndpoint(t *testing.T) {
+	p := New(Config{BaseURL: "https://api.deepseek.com/anthropic", APIKey: "k", Model: "deepseek-chat"})
+	params, _ := p.buildParams(provider.Request{Turns: []provider.Turn{{Role: provider.RoleUser, Text: "hi"}}})
+	b, _ := json.Marshal(params)
+	if strings.Contains(string(b), "fallbacks") || strings.Contains(string(b), "effort") {
+		t.Fatalf("兼容接口不应带 fallbacks/effort: %s", b)
+	}
+	if p.Name() == "anthropic" {
+		t.Fatal("兼容接口的名字应和官方区分开")
 	}
 }

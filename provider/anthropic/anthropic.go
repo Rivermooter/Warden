@@ -25,17 +25,25 @@ const DefaultModel = "claude-opus-5-6"
 
 // Config 是 Anthropic Provider 的配置。
 type Config struct {
-	Model       string // 默认 DefaultModel
-	MaxTokens   int64  // 默认 16000
-	Effort      string // low、medium、high、xhigh、max；空则用 medium
-	NoFallbacks bool   // 关掉服务端拒答回退
-	Options     []option.RequestOption
+	Model     string // 默认 DefaultModel
+	MaxTokens int64  // 默认 16000
+	Effort    string // low、medium、high、xhigh、max；官方接口默认 medium，其它兼容接口默认不发
+	// BaseURL 为空时用官方接口；填了就是 Anthropic 兼容接口，比如 DeepSeek 的 https://api.deepseek.com/anthropic。
+	BaseURL string
+	// APIKey 不为空时直接用它；为空时按 SDK 默认顺序找凭证。
+	APIKey string
+	// NoFallbacks 关掉服务端拒答回退。兼容接口一律不开。
+	NoFallbacks bool
+	// NoStream 关掉流式。默认流式接收，长回复不容易超时。
+	NoStream bool
+	Options  []option.RequestOption
 }
 
 // Provider 调 Claude 的 Messages API。
 type Provider struct {
 	client sdk.Client
 	cfg    Config
+	name   string
 }
 
 // New 新建一个 Provider。
@@ -46,14 +54,29 @@ func New(cfg Config) *Provider {
 	if cfg.MaxTokens == 0 {
 		cfg.MaxTokens = 16000
 	}
-	if cfg.Effort == "" {
+	official := cfg.BaseURL == ""
+	if cfg.Effort == "" && official {
 		cfg.Effort = "medium"
 	}
-	return &Provider{client: sdk.NewClient(cfg.Options...), cfg: cfg}
+	if !official {
+		cfg.NoFallbacks = true
+	}
+	opts := append([]option.RequestOption{}, cfg.Options...)
+	if cfg.BaseURL != "" {
+		opts = append(opts, option.WithBaseURL(cfg.BaseURL))
+	}
+	if cfg.APIKey != "" {
+		opts = append(opts, option.WithAPIKey(cfg.APIKey))
+	}
+	name := "anthropic"
+	if !official {
+		name += "|" + cfg.BaseURL // 兼容接口的思考块不一定能给官方接口用，反过来也一样
+	}
+	return &Provider{client: sdk.NewClient(opts...), cfg: cfg, name: name}
 }
 
 // Name 也写进 Turn.RawProvider，用来判断 Raw 能不能原样送回。
-func (p *Provider) Name() string { return "anthropic" }
+func (p *Provider) Name() string { return p.name }
 
 // Complete 发一次请求。
 func (p *Provider) Complete(ctx context.Context, req provider.Request) (provider.Response, error) {
@@ -61,11 +84,25 @@ func (p *Provider) Complete(ctx context.Context, req provider.Request) (provider
 	if err != nil {
 		return provider.Response{}, err
 	}
-	msg, err := p.client.Beta.Messages.New(ctx, params)
-	if err != nil {
+	if p.cfg.NoStream {
+		msg, err := p.client.Beta.Messages.New(ctx, params)
+		if err != nil {
+			return provider.Response{}, err
+		}
+		return toResponse(p.Name(), msg)
+	}
+	stream := p.client.Beta.Messages.NewStreaming(ctx, params)
+	defer stream.Close()
+	var msg sdk.BetaMessage
+	for stream.Next() {
+		if err := msg.Accumulate(stream.Current()); err != nil {
+			return provider.Response{}, fmt.Errorf("anthropic: 拼接流式响应失败: %w", err)
+		}
+	}
+	if err := stream.Err(); err != nil {
 		return provider.Response{}, err
 	}
-	return toResponse(p.Name(), msg)
+	return toResponse(p.Name(), &msg)
 }
 
 func (p *Provider) buildParams(req provider.Request) (sdk.BetaMessageNewParams, error) {
@@ -74,10 +111,12 @@ func (p *Provider) buildParams(req provider.Request) (sdk.BetaMessageNewParams, 
 		return sdk.BetaMessageNewParams{}, err
 	}
 	params := sdk.BetaMessageNewParams{
-		Model:        sdk.Model(p.cfg.Model),
-		MaxTokens:    p.cfg.MaxTokens,
-		Messages:     msgs,
-		OutputConfig: sdk.BetaOutputConfigParam{Effort: sdk.BetaOutputConfigEffort(p.cfg.Effort)},
+		Model:     sdk.Model(p.cfg.Model),
+		MaxTokens: p.cfg.MaxTokens,
+		Messages:  msgs,
+	}
+	if p.cfg.Effort != "" {
+		params.OutputConfig = sdk.BetaOutputConfigParam{Effort: sdk.BetaOutputConfigEffort(p.cfg.Effort)}
 	}
 	if req.System != "" {
 		params.System = []sdk.BetaTextBlockParam{{Text: req.System}}
@@ -200,18 +239,37 @@ func mergeUser(a, b []sdk.BetaContentBlockParamUnion) []sdk.BetaContentBlockPara
 }
 
 func toResponse(name string, msg *sdk.BetaMessage) (provider.Response, error) {
-	turn := provider.Turn{Role: provider.RoleAssistant, RawProvider: name, Raw: json.RawMessage(msg.RawJSON())}
-	for _, blk := range msg.Content {
-		switch b := blk.AsAny().(type) {
-		case sdk.BetaTextBlock:
+	raw := msg.RawJSON()
+	if raw == "" {
+		return provider.Response{}, fmt.Errorf("anthropic: 响应是空的")
+	}
+	// 直接从原始 JSON 取内容，流式拼出来的和一次性返回的走同一条路。
+	var wire struct {
+		Content []struct {
+			Type  string          `json:"type"`
+			Text  string          `json:"text"`
+			ID    string          `json:"id"`
+			Name  string          `json:"name"`
+			Input json.RawMessage `json:"input"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(raw), &wire); err != nil {
+		return provider.Response{}, fmt.Errorf("anthropic: 响应解不开: %w", err)
+	}
+	turn := provider.Turn{Role: provider.RoleAssistant, RawProvider: name, Raw: json.RawMessage(raw)}
+	for _, b := range wire.Content {
+		switch b.Type {
+		case "text":
 			if turn.Text != "" {
 				turn.Text += "\n"
 			}
 			turn.Text += b.Text
-		case sdk.BetaToolUseBlock:
-			turn.ToolCalls = append(turn.ToolCalls, provider.ToolCall{
-				ID: b.ID, Name: b.Name, Input: json.RawMessage(b.JSON.Input.Raw()),
-			})
+		case "tool_use":
+			in := b.Input
+			if len(in) == 0 {
+				in = json.RawMessage("{}")
+			}
+			turn.ToolCalls = append(turn.ToolCalls, provider.ToolCall{ID: b.ID, Name: b.Name, Input: in})
 		}
 	}
 	resp := provider.Response{
