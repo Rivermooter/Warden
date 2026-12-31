@@ -1,5 +1,4 @@
 /warden
-/fakeford.exe
 *.db
 *.db-shm
 *.db-wal

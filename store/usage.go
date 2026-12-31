@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/url"
 	"path/filepath"
-	"runtime"
 	"text/tabwriter"
 	"time"
 
@@ -51,10 +50,6 @@ func UsageReport(path string, days int, w io.Writer) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return err
-	}
-	abs = filepath.ToSlash(abs)
-	if runtime.GOOS == "windows" {
-		abs = "/" + abs
 	}
 	uri := url.URL{Scheme: "file", Path: abs, RawQuery: "mode=ro"}
 	db, err := sql.Open("sqlite", uri.String())
