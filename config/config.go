@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/Rivermooter/Warden/scheduler"
+	"github.com/Rivermooter/Warden/trigger"
 )
 
 // Bot 是一个 bot 的全部配置。
@@ -18,8 +21,12 @@ type Bot struct {
 		URL      string `yaml:"url"`
 		TokenEnv string `yaml:"token_env"` // 默认 WARDEN_TOKEN
 	} `yaml:"ford"`
-	DB      string `yaml:"db"`
-	Trigger string `yaml:"trigger"` // mention（默认）或 all
+	DB        string           `yaml:"db"`
+	Trigger   string           `yaml:"trigger"` // mention（默认）或 all
+	Rules     trigger.Rules    `yaml:"rules"`
+	Buffer    trigger.Buffer   `yaml:"buffer"`
+	Context   Context          `yaml:"context"`
+	Scheduler scheduler.Config `yaml:"scheduler"`
 	// System 直接写提示词；SystemFile 从文件读（相对配置文件所在目录）。都不填用内置的。
 	System     string  `yaml:"system"`
 	SystemFile string  `yaml:"system_file"`
@@ -32,8 +39,12 @@ type Bot struct {
 		Dirs []string `yaml:"dirs"`
 	} `yaml:"skills"`
 	Memory struct {
-		Enabled bool `yaml:"enabled"`
+		Enabled     bool  `yaml:"enabled"`
+		AllowGlobal *bool `yaml:"allow_global"`
 	} `yaml:"memory"`
+	History struct {
+		Enabled bool `yaml:"enabled"`
+	} `yaml:"history"`
 	MaxSteps int `yaml:"max_steps"`
 
 	dir string // 配置文件所在目录
@@ -41,7 +52,7 @@ type Bot struct {
 
 // Sandbox 是代码在哪儿跑。
 type Sandbox struct {
-	// Kind：local（默认，只用于开发，不隔离）、docker、mcp（instabox 是它的别名）。
+	// Kind：none（禁用）、local（默认，只用于开发，不隔离）、docker、mcp（instabox 是它的别名）。
 	Kind    string `yaml:"kind"`
 	Workdir string `yaml:"workdir"` // local：本机目录；docker、mcp：容器或机器里的工作目录
 	Timeout int    `yaml:"timeout"` // 命令默认超时（秒）
@@ -78,8 +89,23 @@ func Load(path string) (*Bot, error) {
 		return nil, err
 	}
 	var c Bot
-	if err := yaml.Unmarshal(b, &c); err != nil {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if len(doc.Content) > 0 && doc.Content[0].Kind == yaml.MappingNode {
+		fields := doc.Content[0].Content
+		for i := 0; i < len(fields); i += 2 {
+			if fields[i].Value == "trigger" && fields[i+1].Kind == yaml.MappingNode {
+				fields[i].Value = "rules"
+				c.Trigger = "rules"
+			}
+		}
+	}
+	if len(doc.Content) > 0 {
+		if err := doc.Decode(&c); err != nil {
+			return nil, err
+		}
 	}
 	c.dir = filepath.Dir(path)
 	return &c, nil

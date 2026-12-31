@@ -20,6 +20,26 @@ import (
 )
 
 const schema = `
+CREATE TABLE IF NOT EXISTS schedules (
+ name TEXT PRIMARY KEY,
+ spec TEXT NOT NULL,
+ due INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS job_queue (
+ id INTEGER PRIMARY KEY,
+ name TEXT NOT NULL,
+ chat TEXT NOT NULL,
+ action TEXT NOT NULL,
+ prompt TEXT NOT NULL,
+ UNIQUE(name,chat)
+);
+CREATE INDEX IF NOT EXISTS job_queue_chat ON job_queue(chat,id);
+CREATE TABLE IF NOT EXISTS summaries (
+ chat TEXT PRIMARY KEY,
+ start_idx INTEGER NOT NULL,
+ history TEXT NOT NULL,
+ backlog TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meta (
 	key   TEXT PRIMARY KEY,
 	value TEXT NOT NULL
@@ -34,6 +54,7 @@ CREATE TABLE IF NOT EXISTS inbox (
 	received_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS inbox_pending ON inbox (chat, consumed, seq);
+CREATE INDEX IF NOT EXISTS inbox_triggers ON inbox(chat) WHERE consumed=0 AND is_trigger=1;
 CREATE TABLE IF NOT EXISTS chats (
 	chat         TEXT PRIMARY KEY,
 	platform     TEXT NOT NULL,
@@ -80,6 +101,19 @@ CREATE TABLE IF NOT EXISTS memories (
 	created_at INTEGER NOT NULL,
 	UNIQUE (scope, text)
 );
+CREATE TABLE IF NOT EXISTS memory_meta (
+ memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+ source TEXT NOT NULL,
+ importance INTEGER NOT NULL,
+ expires_at INTEGER NOT NULL,
+ updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS daily_usage (
+ day TEXT NOT NULL, purpose TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
+ calls INTEGER NOT NULL, failed INTEGER NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL,
+ elapsed_ms INTEGER NOT NULL, unreported INTEGER NOT NULL,
+ PRIMARY KEY(day,purpose,provider,model)
+);
 `
 
 // Outbox 的状态。
@@ -111,6 +145,10 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // SQLite 一次只让一个写，干脆只开一条连接
+	if _, err := db.Exec("PRAGMA foreign_keys=ON"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: 建表失败: %w", err)
@@ -170,6 +208,10 @@ func (s *Store) ResetSeq() error {
 // 同一个 id 重复收到只算一次，返回 isNew=false。
 // 编辑、撤回和 bot 自己发出的消息只存档，不进待处理队列。
 func (s *Store) SaveEvent(m runeproto.Message, trigger bool) (isNew bool, err error) {
+	return s.RecordEvent(m, trigger, true)
+}
+
+func (s *Store) RecordEvent(m runeproto.Message, trigger, collect bool) (isNew bool, err error) {
 	if m.ID == "" {
 		return false, errors.New("store: 事件没有 id")
 	}
@@ -179,7 +221,7 @@ func (s *Store) SaveEvent(m runeproto.Message, trigger bool) (isNew bool, err er
 		return false, err
 	}
 	consumed := 0
-	if (m.Type != "" && m.Type != runeproto.TypeMessageCreated) || (m.SenderID != "" && m.SenderID == m.Account) {
+	if !collect || (m.Type != "" && m.Type != runeproto.TypeMessageCreated) || (m.SenderID != "" && m.SenderID == m.Account) {
 		consumed, trigger = 1, false
 	}
 	tx, err := s.db.Begin()
@@ -251,13 +293,20 @@ func (s *Store) Chat(key string) (Chat, error) {
 
 // Pending 是还没交给模型的一条消息。
 type Pending struct {
-	Message runeproto.Message
-	Trigger bool
+	Message  runeproto.Message
+	Trigger  bool
+	Received time.Time
+}
+
+func (s *Store) HasTrigger(chat string) (bool, error) {
+	var ready bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM inbox WHERE chat=? AND consumed=0 AND is_trigger=1)`, chat).Scan(&ready)
+	return ready, err
 }
 
 // Pending 按 seq 顺序列出一个会话里还没交给模型的消息。
 func (s *Store) Pending(chat string) ([]Pending, error) {
-	rows, err := s.db.Query(`SELECT body, is_trigger FROM inbox WHERE chat = ? AND consumed = 0 ORDER BY seq, received_at`, chat)
+	rows, err := s.db.Query(`SELECT body, is_trigger, received_at FROM inbox WHERE chat = ? AND consumed = 0 ORDER BY seq, received_at`, chat)
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +315,8 @@ func (s *Store) Pending(chat string) ([]Pending, error) {
 	for rows.Next() {
 		var body string
 		var trig int
-		if err := rows.Scan(&body, &trig); err != nil {
+		var ms int64
+		if err := rows.Scan(&body, &trig, &ms); err != nil {
 			return nil, err
 		}
 		var p Pending
@@ -274,6 +324,7 @@ func (s *Store) Pending(chat string) ([]Pending, error) {
 			return nil, err
 		}
 		p.Trigger = trig != 0
+		p.Received = time.UnixMilli(ms)
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -281,7 +332,11 @@ func (s *Store) Pending(chat string) ([]Pending, error) {
 
 // Transcript 按顺序读出一个会话的全部对话记录。
 func (s *Store) Transcript(chat string) ([]provider.Turn, error) {
-	rows, err := s.db.Query(`SELECT body FROM transcript WHERE chat = ? ORDER BY idx`, chat)
+	return s.TranscriptFrom(chat, 0)
+}
+
+func (s *Store) TranscriptFrom(chat string, start int) ([]provider.Turn, error) {
+	rows, err := s.db.Query(`SELECT body FROM transcript WHERE chat = ? AND idx>=? ORDER BY idx`, chat, start)
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +358,9 @@ func (s *Store) Transcript(chat string) ([]provider.Turn, error) {
 
 // Append 是一次追加：一步对话，加上同一个事务里要一起做的事。
 type Append struct {
-	Turn provider.Turn
+	JobID        int64
+	ClearBacklog bool
+	Turn         provider.Turn
 	// Consume 是这一步吃掉的 inbox 消息 id，标成已处理。
 	Consume []string
 	// LastTrigger 不为空时更新会话的“最近触发消息”。
@@ -336,7 +393,21 @@ func (s *Store) Append(chat string, a Append) (int, error) {
 			return 0, err
 		}
 	}
-	if a.LastTrigger != "" {
+	if a.ClearBacklog {
+		if _, err := tx.Exec(`UPDATE summaries SET backlog='' WHERE chat=?`, chat); err != nil {
+			return 0, err
+		}
+	}
+	if a.JobID != 0 {
+		res, err := tx.Exec(`DELETE FROM job_queue WHERE id=? AND chat=?`, a.JobID, chat)
+		if err != nil {
+			return 0, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return 0, fmt.Errorf("任务 %d 已被处理", a.JobID)
+		}
+	}
+	if a.LastTrigger != "" || a.JobID != 0 {
 		if _, err := tx.Exec(`UPDATE chats SET last_trigger = ? WHERE chat = ?`, a.LastTrigger, chat); err != nil {
 			return 0, err
 		}
@@ -443,6 +514,12 @@ func (s *Store) MarkOutbox(echo, state string, code int, result json.RawMessage)
 	_, err := s.db.Exec(`UPDATE outbox SET state = ?, code = ?, result = ?, updated_at = ? WHERE echo = ?`,
 		state, code, string(result), now(), echo)
 	return err
+}
+
+func (s *Store) SentMessage(chat, id string) (bool, error) {
+	var found bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM outbox WHERE chat=? AND state='done' AND action='send_message' AND json_valid(result) AND json_extract(result,'$.id')=?)`, chat, id).Scan(&found)
+	return found, err
 }
 
 func boolInt(b bool) int {

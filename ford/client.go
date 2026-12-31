@@ -22,11 +22,14 @@ import (
 
 // Client 维持和 Ford 的连接。
 type Client struct {
-	URL   string // 例如 ws://127.0.0.1:8765/v1/ws
-	Token string
-	Store *store.Store
+	queries queries
+	URL     string // 例如 ws://127.0.0.1:8765/v1/ws
+	Token   string
+	Store   *store.Store
 	// Trigger 判断一条消息要不要让 bot 开口；为 nil 时用 DefaultTrigger。
-	Trigger func(runeproto.Message) bool
+	Trigger       func(runeproto.Message) bool
+	TriggeredOnly bool
+	ReplyTrigger  func(runeproto.Message) bool
 	// OnMessage 在一条新消息落盘后调用，参数是会话键。
 	OnMessage func(chat string)
 	Logger    *slog.Logger
@@ -137,6 +140,7 @@ func (c *Client) session(ctx context.Context) error {
 	}
 	c.Logger.Info("已连上 Ford", "last_seq", last, "from_seq", ready.FromSeq)
 
+	c.queries.attach(ctx, ws)
 	inflight := &inflight{sent: map[string]time.Time{}}
 	go c.pinger(ctx, cancel, ws)
 	go c.sender(ctx, cancel, ws, inflight)
@@ -157,6 +161,9 @@ func (c *Client) session(ctx context.Context) error {
 				return err
 			}
 		case runeproto.OpResult:
+			if c.queries.deliver(f) {
+				continue
+			}
 			if err := c.handleResult(f, inflight); err != nil {
 				return err
 			}
@@ -180,7 +187,15 @@ func (c *Client) handleEvent(ctx context.Context, ws *websocket.Conn, f runeprot
 	if m.Seq == 0 {
 		m.Seq = f.Seq
 	}
-	isNew, err := c.Store.SaveEvent(m, c.Trigger(m))
+	triggered := c.Trigger(m)
+	if !triggered && m.ReplyTo != "" && c.ReplyTrigger != nil && c.ReplyTrigger(m) {
+		own, err := c.Store.SentMessage(store.KeyOf(m), m.ReplyTo)
+		if err != nil {
+			return err
+		}
+		triggered = own
+	}
+	isNew, err := c.Store.RecordEvent(m, triggered, triggered || !c.TriggeredOnly)
 	if err != nil {
 		return fmt.Errorf("事件落盘失败，不 ack: %w", err)
 	}

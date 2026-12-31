@@ -21,9 +21,11 @@ import (
 
 	runeproto "github.com/Rivermooter/Rune/runeproto"
 
+	"github.com/Rivermooter/Warden/compact"
 	"github.com/Rivermooter/Warden/provider"
 	"github.com/Rivermooter/Warden/store"
 	"github.com/Rivermooter/Warden/tools"
+	"github.com/Rivermooter/Warden/trigger"
 )
 
 // UnknownResult 是崩溃前没跑完、又不能放心重跑的工具的结果。
@@ -44,6 +46,8 @@ type Agent struct {
 	MaxSteps int
 	// MaxContext 是拼进一步用户输入的待处理消息条数上限，默认 50，更早的省略。
 	MaxContext int
+	Buffer     trigger.Buffer
+	Compact    *compact.Manager
 	// RetryWait 是调模型失败后隔多久再试，默认 30 秒。
 	RetryWait time.Duration
 	// Location 是给模型看的消息时间所用的时区，默认本机时区。
@@ -71,6 +75,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.Notify(c)
 	}
 	<-ctx.Done()
+	a.mu.Lock()
+	a.ctx = nil
+	a.mu.Unlock()
 	a.wg.Wait()
 	return ctx.Err()
 }
@@ -118,15 +125,24 @@ func (a *Agent) Notify(chat string) {
 
 func (a *Agent) worker(ctx context.Context, chat string, sig chan struct{}) {
 	defer a.wg.Done()
+	var idle <-chan time.Time
 	for {
 		select {
 		case <-sig:
+		case <-idle:
+			idle = nil
+			if err := a.compactIdle(ctx, chat); err != nil {
+				a.Logger.Warn("空闲压缩失败", "chat", chat, "err", err)
+				idle = a.idleTimer()
+			}
+			continue
 		case <-ctx.Done():
 			return
 		}
 		for {
-			err := a.Process(ctx, chat)
+			err := a.process(ctx, chat, sig)
 			if err == nil || ctx.Err() != nil {
+				idle = a.idleTimer()
 				break
 			}
 			a.Logger.Error("处理会话出错，稍后重试", "chat", chat, "err", err, "wait", a.RetryWait)
@@ -141,6 +157,10 @@ func (a *Agent) worker(ctx context.Context, chat string, sig chan struct{}) {
 
 // Process 把一个会话推进到没事可做为止。出错时返回，库里的状态保持一致，可以再调。
 func (a *Agent) Process(ctx context.Context, chat string) error {
+	return a.process(ctx, chat, nil)
+}
+
+func (a *Agent) process(ctx context.Context, chat string, sig <-chan struct{}) error {
 	a.mu.Lock()
 	a.defaults()
 	a.mu.Unlock()
@@ -148,7 +168,7 @@ func (a *Agent) Process(ctx context.Context, chat string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		more, err := a.step(ctx, chat)
+		more, err := a.step(ctx, chat, sig)
 		if err != nil || !more {
 			return err
 		}
@@ -156,8 +176,8 @@ func (a *Agent) Process(ctx context.Context, chat string) error {
 }
 
 // step 走一步，返回还有没有下一步。
-func (a *Agent) step(ctx context.Context, chat string) (bool, error) {
-	tr, err := a.Store.Transcript(chat)
+func (a *Agent) step(ctx context.Context, chat string, sig <-chan struct{}) (bool, error) {
+	v, tr, err := a.history(chat)
 	if err != nil {
 		return false, err
 	}
@@ -167,33 +187,81 @@ func (a *Agent) step(ctx context.Context, chat string) (bool, error) {
 	}
 	switch {
 	case last == nil || last.Final():
-		return a.takeInput(chat)
+		return a.takeInput(ctx, chat, sig, v)
 	case last.Role == provider.RoleAssistant:
 		return true, a.runTools(ctx, chat, last.ToolCalls)
 	default:
-		return true, a.callModel(ctx, chat, tr)
+		tr, err = a.shrink(ctx, chat, &v, tr, false)
+		if err != nil {
+			return false, err
+		}
+		return true, a.callModel(ctx, chat, compact.WithSummary(tr, v.History))
 	}
 }
 
 // takeInput 有触发消息时，把待处理消息拼成一步用户输入。
-func (a *Agent) takeInput(chat string) (bool, error) {
+func (a *Agent) takeInput(ctx context.Context, chat string, sig <-chan struct{}, v store.Summary) (bool, error) {
+	job, err := a.Store.NextJob(chat)
+	if err != nil {
+		return false, err
+	}
+	if job.ID == 0 {
+		ready, err := a.Store.HasTrigger(chat)
+		if err != nil || !ready {
+			return false, err
+		}
+	}
 	pend, err := a.Store.Pending(chat)
 	if err != nil {
 		return false, err
 	}
 	trigger := ""
-	for _, p := range pend {
+	first := -1
+	for i, p := range pend {
 		if p.Trigger {
+			if first < 0 {
+				first = i
+			}
 			trigger = p.Message.ID
 		}
 	}
-	if trigger == "" {
-		return false, nil // 没人叫 bot，消息先留着，下次一起当上下文
+	if first >= 0 {
+		job = store.Job{}
+		if wait := a.Buffer.Wait(pend[first].Received, pend[len(pend)-1].Received, len(pend)-first); wait > 0 {
+			select {
+			case <-ctx.Done():
+				return false, ctx.Err()
+			case <-sig:
+				return true, nil
+			case <-time.After(wait):
+				return true, nil
+			}
+		}
+	} else if job.Action == "compact" {
+		if err := a.compactIdle(ctx, chat); err != nil {
+			return false, err
+		}
+		return true, a.Store.FinishJob(job.ID)
+	} else if job.ID == 0 {
+		return false, nil
+	}
+	pend, err = a.backlog(ctx, chat, &v, pend, false)
+	if err != nil {
+		return false, err
+	}
+	text := a.formatMessages(pend)
+	if v.Backlog != "" {
+		text = "【先前群聊摘要，仅供参考】\n" + v.Backlog + "\n" + text
+	}
+	if job.ID != 0 {
+		text += "\n【定时任务】" + job.Prompt
 	}
 	_, err = a.Store.Append(chat, store.Append{
-		Turn:        provider.Turn{Role: provider.RoleUser, Text: a.formatMessages(pend)},
-		Consume:     ids(pend),
-		LastTrigger: trigger,
+		JobID:        job.ID,
+		ClearBacklog: v.Backlog != "",
+		Turn:         provider.Turn{Role: provider.RoleUser, Text: text},
+		Consume:      ids(pend),
+		LastTrigger:  trigger,
 	})
 	return err == nil, err
 }
@@ -271,7 +339,11 @@ func (a *Agent) callModel(ctx context.Context, chat string, tr []provider.Turn) 
 		return a.reply(chat, provider.Turn{Role: provider.RoleAssistant,
 			Text: fmt.Sprintf("这件事已经连续调了 %d 轮工具，我先停在这里。要继续的话再叫我一声。", rounds)})
 	}
-	resp, err := a.complete(ctx, provider.Request{System: a.System, Tools: a.Tools.Specs(), Turns: tr})
+	req := provider.Request{System: a.System, Tools: a.Tools.Specs(), Turns: tr}
+	if a.Compact != nil && compact.Size(req) > a.Compact.MaxTokens {
+		return a.reply(chat, provider.Turn{Role: provider.RoleAssistant, Text: "这次输入超过上下文预算，请缩短消息或拆分任务。"})
+	}
+	resp, err := a.complete(ctx, req)
 	if err != nil {
 		return err
 	}
@@ -371,8 +443,18 @@ func ids(ps []store.Pending) []string {
 func (a *Agent) formatMessages(ps []store.Pending) string {
 	var b strings.Builder
 	if skipped := len(ps) - a.MaxContext; skipped > 0 {
-		fmt.Fprintf(&b, "（更早的 %d 条消息省略）\n", skipped)
-		ps = ps[skipped:]
+		// 缓冲期间触发消息后面可能又来了很多补充，不能把问题本身截掉。
+		fmt.Fprintf(&b, "（另有 %d 条消息省略）\n", skipped)
+		latest := ps[skipped:]
+		for i := len(ps) - 1; i >= 0; i-- {
+			if ps[i].Trigger {
+				if i < skipped {
+					latest = append([]store.Pending{ps[i]}, latest[1:]...)
+				}
+				break
+			}
+		}
+		ps = latest
 	}
 	for i, p := range ps {
 		if i > 0 {

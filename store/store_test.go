@@ -15,6 +15,28 @@ func msg(id string, seq int64, text string) runeproto.Message {
 		ChatType: "group", ChatID: "g1", SenderID: "u1", MessageID: "pm_" + id, Text: text}
 }
 
+func TestReplyTarget(t *testing.T) {
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	key := "qq/main/group/1"
+	_, err = st.Append(key, Append{Outbox: &Outbox{Echo: "test", Action: runeproto.ActionSendMessage, Params: []byte(`{}`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = st.MarkOutbox("test", OutboxDone, 0, []byte(`{"id":"out1"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.SentMessage(key, "out1"); err != nil || !ok {
+		t.Fatal(err)
+	}
+	if ok, err := st.SentMessage("another", "out1"); err != nil || ok {
+		t.Fatal("跨会话触发", err)
+	}
+}
+
 func TestEventsAndSeq(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "w.db"))
 	if err != nil {

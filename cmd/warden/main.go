@@ -16,6 +16,7 @@ import (
 	"syscall"
 
 	"github.com/Rivermooter/Warden/config"
+	"github.com/Rivermooter/Warden/store"
 )
 
 func main() {
@@ -33,6 +34,8 @@ func main() {
 		system   = flag.String("system", "", "系统提示词文件")
 		trigger  = flag.String("trigger", "", "什么时候开口：mention（私聊和 @ 时，默认）或 all（每条都回）")
 		list     = flag.Bool("list-providers", false, "列出内置的模型服务预设")
+		usage    = flag.Bool("usage", false, "只读查看每日用量（UTC），不启动 bot")
+		days     = flag.Int("usage-days", 7, "用量统计天数，含今天")
 		verbose  = flag.Bool("v", false, "输出调试日志")
 	)
 	flag.Parse()
@@ -77,6 +80,13 @@ func main() {
 		cfg.System, cfg.SystemFile = "", *system
 	}
 	cfg.Defaults()
+	if *usage {
+		if err := store.UsageReport(cfg.Path(cfg.DB), *days, os.Stdout); err != nil {
+			log.Error("读取用量失败", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
 	tok := *token
 	if tok == "" {
 		tok = os.Getenv(cfg.Ford.TokenEnv)

@@ -1,0 +1,45 @@
+# 用 fakeford 和 echo 验证触发、缓冲及调度，不连接真实模型，不注册沙箱工具。
+name: helper
+db: conversation.db
+model: {provider: echo}
+sandbox: {kind: none}
+
+trigger:
+  private: true
+  mention: true
+  reply: true
+  prefixes: ["/summary"]
+  keywords: ["整理一下"]
+  patterns: ['^会议[0-9]+$']
+  # senders: ["10001"]
+
+buffer:
+  enabled: true
+  debounce: 2s
+  max_wait: 8s
+  max_messages: 30
+
+context:
+  collect: all
+  enabled: true
+  max_tokens: 32000
+  threshold: 0.7
+  keep_rounds: 3
+  keep_messages: 20
+  summary_tokens: 1500
+  idle: 30m
+  # echo 只回显，不生成语义摘要。可单独设置摘要模型：
+  # summary_model: {provider: deepseek, model: deepseek-chat}
+
+scheduler:
+  timezone: Asia/Shanghai
+  jobs:
+    - name: nightly
+      cron: "0 4 * * *"
+      action: compact
+    # 主动发言需显式指定目标。示例目标对应 cmd/fakeford 的默认会话。
+    # - name: recap
+    #   cron: "0 22 * * *"
+    #   action: agent
+    #   target: qq/bot-dev/group/g_dev
+    #   prompt: 总结最近的讨论和待办，区分已决定和待确认的内容。

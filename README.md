@@ -9,6 +9,7 @@ Rivermooter 的 agent 底座，用 Go 写。一个 Warden 实例就是一个 bot
 
 - 连 Ford：WebSocket 上按 Rune v0.2 收发，带 last_seq 重连补发，30 秒 ping 一次，90 秒收不到东西就重连。
 - 收消息先落盘再 ack。私聊都回，群里只回 @ 它的（`-trigger all` 改成每条都回）；没 @ 它的群消息留作上下文，下次被 @ 时一起交给模型。
+- 可选的规则触发、连续消息合并、上下文滚动压缩和定时任务。见[使用说明](docs/conversation.md)和[不启用沙箱的本地示例](examples/conversation.yaml)。
 - 代理循环：每个会话一个 goroutine，每一步都从 SQLite 里的对话记录推出下一步，所以进程随时崩掉都能接着走。
 - 工具：内嵌 `run_code`（bash、python、node）、`read_file`、`write_file`，都经过 `sandbox.Sandbox` 接口。还能接 MCP 服务（stdio 和 Streamable HTTP）、加载 SKILL.md 技能、打开可选的长期记忆，见 [docs/tools.md](docs/tools.md)。工具开跑前先记一笔，崩溃后能重跑的（读写文件、只读的 MCP 工具）重跑，不能重跑的（跑命令）告诉模型“结果未知”。
 - 沙箱：本机目录（开发用）、Docker 容器、Instabox 机器（通过它的 MCP）。沙箱里有 `/etc/hold/AGENTS.md` 的话（Hold 装机脚本会写），启动时读进系统提示词，模型就知道里面装了什么。
@@ -22,6 +23,9 @@ Rivermooter 的 agent 底座，用 Go 写。一个 Warden 实例就是一个 bot
 | `cmd/warden` | bot 本体 |
 | `cmd/fakeford` | 本地假 Ford，在终端里打字就是发消息 |
 | `agent` | 代理循环 |
+| `trigger` | 消息触发规则和缓冲时间 |
+| `compact` | 上下文预算与滚动摘要 |
+| `scheduler` | 定时、延迟任务与重启补跑 |
 | `ford` | 连 Ford 的客户端，含发件箱重发 |
 | `store` | SQLite 落盘：收件、会话、对话记录、工具调用、发件箱 |
 | `config` | 配置文件和模型预设 |
@@ -66,6 +70,16 @@ go run ./cmd/warden -config examples/bot.yaml
 - 接 Claude 官方接口时打开了服务端拒答回退（测试版功能）：模型因安全分类拒答时，服务端换一个模型重答。不想要就在代码里把 `anthropic.Config.NoFallbacks` 设为 true。
 - `Local` 沙箱只是把路径限制在 `-workdir` 里，命令能做本机用户能做的一切。正式运行请用 Docker 或 Instabox，见 `examples/full.yaml`。
 
+## 历史检索、记忆与模型用量
+
+`history.enabled` 允许查当前会话原文；`memory.enabled` 开启长期记忆。二者默认关闭，详见[工具与作用域](docs/tools.md)。多群共用时建议关闭 `memory.allow_global`。
+
+```sh
+go run ./cmd/warden -config examples/bot.yaml -usage -usage-days 7
+```
+
+该命令只读已有数据库，不连接 Ford、不启动模型。按 UTC 日期、用途（`chat` 对话和定时回复、`summary` 摘要）、服务预设和模型统计请求次数、失败次数、输入输出 token 和平均耗时（毫秒）。每次重试单独计数，`NO_USAGE` 表示输入和输出均为零的调用次数（含未上报用量、失败或 echo）；不以估算值替代。日报不写入消息正文、密钥或服务地址。统计从升级后开始，不能代替供应商账单。
+
 ## 测试
 
 ```sh
@@ -77,7 +91,6 @@ go test ./...
 ## 还没做
 
 - 文件上传下载（`upload_file`、`get_file`）和多媒体回复
-- 对话太长时的压缩
 
 ## 许可证
 

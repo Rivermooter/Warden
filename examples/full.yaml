@@ -50,3 +50,7 @@ skills:
 
 memory:
   enabled: true
+  allow_global: false
+
+history:
+  enabled: true  # 需要支持 search_messages 的 Ford
