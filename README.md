@@ -58,7 +58,7 @@ go run ./cmd/warden -config examples/bot.yaml
 
 在终端一里输入 `@你好`，bot 的回复会打印出来。行首的 `@` 表示 @ 了 bot。
 
-接真 Ford 时，把配置里的 `ford.url` 指向 Ford 的 `/v1/ws`，`ford.token_env` 的值和 Ford 配置里这个 bot 的 token 一样。QQ 接入端 [Ford-QQ](https://github.com/Rivermooter/Ford-QQ) 带一个假 QQ 客户端 fakeqq，不登录 QQ 也能把 QQ → Ford-QQ → Ford → Warden → QQ 整条链路跑一遍，见它的说明。
+接真 Ford 时，把配置里的 `ford.url` 指向 Ford 的 `/v1/ws`，`ford.token_env` 的值和 Ford 配置里这个 bot 的 token 一样。QQ 默认使用 [Ford-QQ](https://github.com/Rivermooter/Ford-QQ) 官方机器人接入端。旧版 OneBot 模拟客户端 `fakeqq` 见 [Ford-QQ-NapCat](https://github.com/Rivermooter/Ford-QQ-NapCat#本地试)。
 
 几个说明：
 
