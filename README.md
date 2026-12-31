@@ -1,5 +1,7 @@
 # Rivermooter-Warden
 
+> 这是 [Rivermooter](https://github.com/Rivermooter/Rivermooter) 的一部分。整体架构、已定的事和待办见[交接文档](https://github.com/Rivermooter/Rivermooter/blob/main/HANDOFF.md)。
+
 Rivermooter 的 agent 底座，用 Go 写。一个 Warden 实例就是一个 bot：从 [Ford](https://github.com/Rivermooter/Ford) 收 [Rune](https://github.com/Rivermooter/Rune) 消息，调模型和工具，把回复交回 Ford。
 
 
