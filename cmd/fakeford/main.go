@@ -22,7 +22,8 @@ func main() {
 		platform = flag.String("platform", "qq", "消息的平台名")
 		account  = flag.String("account", "bot-dev", "bot 在平台上的账号")
 		chat     = flag.String("chat", "g_dev", "会话号")
-		chatType = flag.String("chat-type", "group", "会话类型：private group channel")
+		chatType = flag.String("chat-type", "group", "会话类型：private group channel thread")
+		parent   = flag.String("chat-parent", "", "上一层空间的号，比如 Discord 服务器，可以不填")
 		sender   = flag.String("sender", "u_me", "你的用户号")
 		name     = flag.String("name", "我", "你的昵称")
 	)
@@ -55,7 +56,7 @@ func main() {
 		mentioned := strings.HasPrefix(text, "@")
 		text = strings.TrimSpace(strings.TrimPrefix(text, "@"))
 		s.Push(runeproto.Message{
-			Platform: *platform, Account: *account, ChatType: *chatType, ChatID: *chat,
+			Platform: *platform, Account: *account, ChatType: *chatType, ChatID: *chat, ChatParent: *parent,
 			SenderID: *sender, SenderName: *name, Text: text, MentionedMe: mentioned,
 		})
 		fmt.Print("> ")

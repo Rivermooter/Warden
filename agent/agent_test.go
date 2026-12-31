@@ -246,3 +246,19 @@ func TestMaxSteps(t *testing.T) {
 		t.Fatalf("应回一句停下的话: %+v", out)
 	}
 }
+
+// Discord 帖子这类会话：回话时带回 chat_type thread 和 chat_parent。
+func TestThreadReply(t *testing.T) {
+	r := start(t, scripted.New(scripted.Say("收到")))
+	m := runeproto.Message{Platform: "discord", Account: "bot", ChatType: runeproto.ChatThread,
+		ChatID: "1120", ChatParent: "9001", SenderID: "u1", Text: "在吗", MentionedMe: true}
+	trig := r.ford.Push(m)
+	sent, err := r.ford.WaitSent(waitCtx(t), 1)
+	if err != nil {
+		t.Fatal("等不到回复:", err)
+	}
+	p := sent[0].Params
+	if p.ChatType != runeproto.ChatThread || p.ChatID != "1120" || p.ChatParent != "9001" || p.ReplyTo != trig.ID {
+		t.Fatalf("发送参数不对: %+v", p)
+	}
+}

@@ -114,3 +114,30 @@ func TestToolClaims(t *testing.T) {
 		t.Fatalf("%+v", tc)
 	}
 }
+
+// v0.1 时建的库没有 chat_parent 列，打开时要补上。
+func TestOpenOldDB(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`ALTER TABLE chats DROP COLUMN chat_parent`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	m := msg("e1", 1, "a")
+	m.ChatParent = "guild-1"
+	if _, err := s.SaveEvent(m, true); err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.Chat(KeyOf(m))
+	if err != nil || c.ChatParent != "guild-1" {
+		t.Fatalf("chat_parent 没存上: %+v %v", c, err)
+	}
+}

@@ -117,7 +117,7 @@ func (c *Client) session(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := write(ctx, ws, runeproto.Frame{Op: runeproto.OpHello, Token: c.Token, LastSeq: last}); err != nil {
+	if err := write(ctx, ws, runeproto.Frame{Op: runeproto.OpHello, Token: c.Token, LastSeq: last, Version: runeproto.Version}); err != nil {
 		return err
 	}
 	rctx, rcancel := context.WithTimeout(ctx, 15*time.Second)

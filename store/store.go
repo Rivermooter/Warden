@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS chats (
 	account      TEXT NOT NULL,
 	chat_type    TEXT NOT NULL,
 	chat_id      TEXT NOT NULL,
+	chat_parent  TEXT NOT NULL DEFAULT '',
 	last_trigger TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS transcript (
@@ -114,6 +115,18 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("store: 建表失败: %w", err)
 	}
+	// 旧库（Rune v0.1 时建的）没有 chat_parent 列，补上。
+	var has int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('chats') WHERE name = 'chat_parent'`).Scan(&has); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: 读表结构失败: %w", err)
+	}
+	if has == 0 {
+		if _, err := db.Exec(`ALTER TABLE chats ADD COLUMN chat_parent TEXT NOT NULL DEFAULT ''`); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("store: 加 chat_parent 列失败: %w", err)
+		}
+	}
 	return &Store{db: db}, nil
 }
 
@@ -183,8 +196,9 @@ func (s *Store) SaveEvent(m runeproto.Message, trigger bool) (isNew bool, err er
 	n, _ := res.RowsAffected()
 	isNew = n > 0
 	if isNew {
-		if _, err := tx.Exec(`INSERT INTO chats (chat, platform, account, chat_type, chat_id) VALUES (?, ?, ?, ?, ?)
-			ON CONFLICT(chat) DO NOTHING`, key, m.Platform, m.Account, m.ChatType, m.ChatID); err != nil {
+		if _, err := tx.Exec(`INSERT INTO chats (chat, platform, account, chat_type, chat_id, chat_parent) VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT(chat) DO UPDATE SET chat_parent = excluded.chat_parent WHERE excluded.chat_parent != ''`,
+			key, m.Platform, m.Account, m.ChatType, m.ChatID, m.ChatParent); err != nil {
 			return false, err
 		}
 	}
@@ -205,6 +219,7 @@ type Chat struct {
 	Account     string
 	ChatType    string
 	ChatID      string
+	ChatParent  string // 上一层空间，比如 Discord 服务器；没有就空
 	LastTrigger string // 最近一条触发 bot 的消息在 Ford 里的 id，回复时引用它
 }
 
@@ -229,8 +244,8 @@ func (s *Store) Chats() ([]string, error) {
 // Chat 读一个会话的定位信息。
 func (s *Store) Chat(key string) (Chat, error) {
 	c := Chat{Key: key}
-	err := s.db.QueryRow(`SELECT platform, account, chat_type, chat_id, last_trigger FROM chats WHERE chat = ?`, key).
-		Scan(&c.Platform, &c.Account, &c.ChatType, &c.ChatID, &c.LastTrigger)
+	err := s.db.QueryRow(`SELECT platform, account, chat_type, chat_id, chat_parent, last_trigger FROM chats WHERE chat = ?`, key).
+		Scan(&c.Platform, &c.Account, &c.ChatType, &c.ChatID, &c.ChatParent, &c.LastTrigger)
 	return c, err
 }
 

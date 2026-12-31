@@ -302,7 +302,7 @@ func (a *Agent) reply(chat string, turn provider.Turn) error {
 			return err
 		}
 		params, err := json.Marshal(runeproto.SendMessageParams{
-			Platform: c.Platform, Account: c.Account, ChatType: c.ChatType, ChatID: c.ChatID,
+			Platform: c.Platform, Account: c.Account, ChatType: c.ChatType, ChatID: c.ChatID, ChatParent: c.ChatParent,
 			ReplyTo: c.LastTrigger,
 			Parts:   []runeproto.Part{{Type: runeproto.PartText, Text: text}},
 		})

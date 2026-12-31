@@ -3,7 +3,7 @@ module github.com/Rivermooter/Warden
 go 1.26.0
 
 require (
-	github.com/Rivermooter/Rune v0.0.0-20261230172234-3b78d204c1af
+	github.com/Rivermooter/Rune v0.0.0-20261231042007-40e96586f551
 	github.com/anthropics/anthropic-sdk-go/v2 v2.27.0
 	github.com/coder/websocket v1.8.17
 	github.com/modelcontextprotocol/go-sdk v1.9.1

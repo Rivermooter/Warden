@@ -5,7 +5,7 @@ Rivermooter 的 agent 底座，用 Go 写。一个 Warden 实例就是一个 bot
 
 ## 能做什么
 
-- 连 Ford：WebSocket 上按 Rune v0.1 收发，带 last_seq 重连补发，30 秒 ping 一次，90 秒收不到东西就重连。
+- 连 Ford：WebSocket 上按 Rune v0.2 收发，带 last_seq 重连补发，30 秒 ping 一次，90 秒收不到东西就重连。
 - 收消息先落盘再 ack。私聊都回，群里只回 @ 它的（`-trigger all` 改成每条都回）；没 @ 它的群消息留作上下文，下次被 @ 时一起交给模型。
 - 代理循环：每个会话一个 goroutine，每一步都从 SQLite 里的对话记录推出下一步，所以进程随时崩掉都能接着走。
 - 工具：内嵌 `run_code`（bash、python、node）、`read_file`、`write_file`，都经过 `sandbox.Sandbox` 接口。还能接 MCP 服务（stdio 和 Streamable HTTP）、加载 SKILL.md 技能、打开可选的长期记忆，见 [docs/tools.md](docs/tools.md)。工具开跑前先记一笔，崩溃后能重跑的（读写文件、只读的 MCP 工具）重跑，不能重跑的（跑命令）告诉模型“结果未知”。
